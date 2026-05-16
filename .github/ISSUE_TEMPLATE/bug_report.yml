@@ -1,0 +1,47 @@
+name: Bug Report — Incorrect or Outdated Context
+description: Report a code example that is wrong, outdated, or produces errors
+title: "[bug] "
+labels: ["bug", "needs-review"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping keep stellar-dev-skill accurate! Please fill in as much detail as possible.
+
+  - type: dropdown
+    id: section
+    attributes:
+      label: Affected Section
+      options:
+        - JS SDK v13
+        - Soroban / RPC
+        - x402
+        - MPP
+        - Freighter
+        - Testnet Setup
+        - SEPs
+        - Error Table
+        - Community Module
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is wrong?
+      description: Describe the incorrect or outdated content
+    validations:
+      required: true
+
+  - type: textarea
+    id: correct
+    attributes:
+      label: Correct version
+      description: What should the context say instead? Include working code if you have it.
+      render: typescript
+
+  - type: input
+    id: sdk-version
+    attributes:
+      label: SDK version you are using
+      placeholder: "@stellar/stellar-sdk@13.x.x"

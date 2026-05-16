@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  validate:
+    name: Validate & Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Validate modules
+        run: node scripts/validate.js
+
+      - name: Build llms-full.txt
+        run: node scripts/build.js
+
+      - name: Check llms.txt exists and is non-empty
+        run: |
+          if [ ! -s llms.txt ]; then
+            echo "llms.txt is missing or empty"
+            exit 1
+          fi
+          echo "llms.txt size: $(wc -c < llms.txt) bytes"
+
+      - name: Test CLI smoke test
+        run: |
+          node src/cli/index.js --version
+          node src/cli/index.js list
+
+  publish:
+    name: Publish to npm
+    needs: validate
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          registry-url: "https://registry.npmjs.org"
+
+      - run: npm ci
+
+      - name: Build
+        run: node scripts/build.js
+
+      - name: Publish
+        run: npm publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        continue-on-error: true  # Don't fail on version conflicts

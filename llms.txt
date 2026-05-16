@@ -1,0 +1,582 @@
+# Stellar Developer Skill — Community AI Context Pack
+# Version: 1.0.0
+# Maintainer: stellar-dev-community
+# Source: https://github.com/stellar-dev-community/stellar-dev-skill
+# Coverage: JS SDK v13 · Soroban · x402 · MPP · Freighter · SEPs · Testnet
+#
+# HOW TO USE:
+#   Include this file in your AI coding assistant's context:
+#   - Claude Code:  CLAUDE.md or via MCP
+#   - Cursor:       .cursorrules or @-mention this file
+#   - Codex/GPT:    System prompt or file attachment
+#   - OpenCode:     config context
+
+---
+
+## STELLAR NETWORK OVERVIEW
+
+Stellar is a decentralized blockchain protocol optimised for fast, low-cost asset transfers and smart contracts. Key facts the AI must internalise:
+
+- **Native asset**: XLM (Lumen). Minimum balance: 1 XLM per account + 0.5 XLM per subentry.
+- **Ledger close time**: ~5 seconds.
+- **Fees**: Base fee 100 stroops (0.00001 XLM) per operation. Soroban fees are resource-based.
+- **Networks**: `mainnet` (Horizon: https://horizon.stellar.org), `testnet` (Horizon: https://horizon-testnet.stellar.org, Friendbot: https://friendbot.stellar.org), `futurenet`.
+- **Soroban**: Stellar's smart contract platform (WASM-based, Rust). Contracts run in a sandboxed VM.
+- **Protocol version**: Protocol 21+ enables Soroban on mainnet.
+
+---
+
+## JS SDK v13 — @stellar/stellar-sdk
+
+### Installation
+```bash
+npm install @stellar/stellar-sdk
+# or
+yarn add @stellar/stellar-sdk
+```
+
+### Core Imports (v13 — named exports, NOT default import)
+```typescript
+import {
+  Keypair,
+  Networks,
+  TransactionBuilder,
+  Operation,
+  Asset,
+  Memo,
+  Server,           // Horizon HTTP client
+  SorobanRpc,       // Soroban RPC client (was Server in v11)
+  Contract,
+  nativeToScVal,
+  scValToNative,
+  xdr,
+  StrKey,
+  BASE_FEE,
+} from "@stellar/stellar-sdk";
+```
+
+> ⚠️ BREAKING CHANGE v12→v13: `SorobanRpc.Server` is now `SorobanRpc.SorobanRpc` — or just import `{ SorobanRpc }` from the top-level.
+
+### Keypair
+```typescript
+// Generate new keypair
+const keypair = Keypair.random();
+console.log(keypair.publicKey());   // G...
+console.log(keypair.secret());      // S...
+
+// From secret
+const kp = Keypair.fromSecret("SXXX...");
+
+// From public key (verify-only)
+const pk = Keypair.fromPublicKey("GXXX...");
+```
+
+### Loading an Account
+```typescript
+const server = new Server("https://horizon-testnet.stellar.org");
+const account = await server.loadAccount(keypair.publicKey());
+```
+
+### Building a Payment Transaction
+```typescript
+const transaction = new TransactionBuilder(account, {
+  fee: BASE_FEE,
+  networkPassphrase: Networks.TESTNET,
+})
+  .addOperation(
+    Operation.payment({
+      destination: "GDESTINATION...",
+      asset: Asset.native(),           // XLM
+      amount: "10.5",                  // String, not number
+    })
+  )
+  .addMemo(Memo.text("optional memo"))
+  .setTimeout(30)                      // seconds; always set this
+  .build();
+
+transaction.sign(keypair);
+const result = await server.submitTransaction(transaction);
+```
+
+### Custom Asset (Non-native)
+```typescript
+const USDC = new Asset("USDC", "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN");
+
+// Trust line (receiver must establish first)
+new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: Networks.TESTNET })
+  .addOperation(Operation.changeTrust({ asset: USDC }))
+  .setTimeout(30)
+  .build();
+```
+
+### Account Merge / Sponsorship
+```typescript
+// Sponsored reserve
+Operation.beginSponsoringFutureReserves({ sponsoredId: newAccount.publicKey() })
+Operation.endSponsoringFutureReserves()
+```
+
+### Streaming (SSE)
+```typescript
+server.payments()
+  .forAccount(keypair.publicKey())
+  .cursor("now")
+  .stream({
+    onmessage: (payment) => console.log(payment),
+    onerror: (err) => console.error(err),
+  });
+```
+
+---
+
+## SOROBAN SMART CONTRACTS
+
+### Soroban RPC Setup
+```typescript
+import { SorobanRpc, Contract, TransactionBuilder, Networks, Keypair, BASE_FEE } from "@stellar/stellar-sdk";
+
+const rpc = new SorobanRpc.Server("https://soroban-testnet.stellar.org");
+```
+
+### Invoking a Contract
+```typescript
+const contract = new Contract("CCONTRACT_ID_HERE...");
+
+const tx = new TransactionBuilder(account, {
+  fee: BASE_FEE,
+  networkPassphrase: Networks.TESTNET,
+})
+  .addOperation(
+    contract.call(
+      "my_function",
+      nativeToScVal("hello", { type: "symbol" }),
+      nativeToScVal(42n, { type: "u64" }),
+    )
+  )
+  .setTimeout(30)
+  .build();
+
+// Simulate first (required for Soroban)
+const simResult = await rpc.simulateTransaction(tx);
+if (SorobanRpc.Api.isSimulationError(simResult)) {
+  throw new Error(simResult.error);
+}
+
+// Assemble (adds footprint + resource fees)
+const assembled = SorobanRpc.assembleTransaction(tx, simResult).build();
+assembled.sign(keypair);
+
+const sent = await rpc.sendTransaction(assembled);
+// Poll for confirmation
+let getResult = await rpc.getTransaction(sent.hash);
+while (getResult.status === SorobanRpc.Api.GetTransactionStatus.NOT_FOUND) {
+  await new Promise(r => setTimeout(r, 1000));
+  getResult = await rpc.getTransaction(sent.hash);
+}
+if (getResult.status === SorobanRpc.Api.GetTransactionStatus.SUCCESS) {
+  const returnVal = scValToNative(getResult.returnValue);
+}
+```
+
+### ScVal Conversion Cheatsheet
+```typescript
+nativeToScVal("hello", { type: "symbol" })     // Symbol
+nativeToScVal("hello", { type: "string" })     // String
+nativeToScVal(42n, { type: "u64" })            // u64
+nativeToScVal(42n, { type: "i128" })           // i128
+nativeToScVal(true)                             // Bool
+nativeToScVal(keypair.publicKey(), { type: "address" })  // AccountId
+nativeToScVal(null)                             // Void
+
+scValToNative(scVal)                            // Any → JS native
+```
+
+### Ledger Entry / Persistent Storage Pattern (Rust side)
+```rust
+// In Soroban Rust contract
+use soroban_sdk::{contractimpl, Env, Symbol, symbol_short};
+
+const KEY: Symbol = symbol_short!("DATA");
+
+pub fn set_data(env: Env, val: i128) {
+    env.storage().persistent().set(&KEY, &val);
+    env.storage().persistent().extend_ttl(&KEY, 100, 500);
+}
+pub fn get_data(env: Env) -> i128 {
+    env.storage().persistent().get(&KEY).unwrap_or(0)
+}
+```
+
+### Contract Deployment (CLI)
+```bash
+# Build
+cargo build --target wasm32-unknown-unknown --release
+
+# Deploy to testnet
+stellar contract deploy \
+  --wasm target/wasm32-unknown-unknown/release/my_contract.wasm \
+  --source alice \
+  --network testnet
+
+# Invoke
+stellar contract invoke \
+  --id CCONTRACT_ID \
+  --source alice \
+  --network testnet \
+  -- my_function --arg1 hello
+```
+
+---
+
+## x402 PAYMENT PROTOCOL
+
+x402 is an HTTP-native micropayment protocol that revives the HTTP 402 "Payment Required" status code. Stellar/USDC is a primary settlement layer.
+
+### How It Works
+1. Client requests a resource.
+2. Server responds `402 Payment Required` with a `X-Payment-Requirements` header containing payment details (asset, amount, payTo, network).
+3. Client signs a Stellar transaction and retries with `X-Payment-Payload` header.
+4. Server verifies the payment on-chain and serves the resource.
+
+### Client-Side (TypeScript)
+```typescript
+import { fetchWithPayment } from "@coinbase/x402-js";   // official client lib
+import { Keypair, Networks } from "@stellar/stellar-sdk";
+
+const keypair = Keypair.fromSecret(process.env.STELLAR_SECRET!);
+
+const response = await fetchWithPayment("https://api.example.com/data", {
+  method: "GET",
+  paymentConfig: {
+    keypair,
+    network: Networks.TESTNET,
+    horizonUrl: "https://horizon-testnet.stellar.org",
+  },
+});
+```
+
+### Server-Side Middleware (Express / Node)
+```typescript
+import { paymentMiddleware } from "@coinbase/x402-express";
+
+app.use(
+  "/premium",
+  paymentMiddleware({
+    payTo: "GXXX...your_receiving_address",
+    amount: "0.01",           // USDC
+    asset: "USDC:GA5ZSEJYB37...",
+    network: "testnet",
+  })
+);
+
+app.get("/premium/data", (req, res) => {
+  res.json({ secret: "you paid for this" });
+});
+```
+
+### Manual x402 Flow (No Library)
+```typescript
+// Parse 402 response
+const requirements = JSON.parse(response.headers.get("X-Payment-Requirements")!);
+// { payTo, amount, asset, network, nonce, expiresAt }
+
+// Build payment tx
+const paymentTx = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: Networks.TESTNET })
+  .addOperation(Operation.payment({
+    destination: requirements.payTo,
+    asset: new Asset("USDC", "GA5ZSEJYB37..."),
+    amount: requirements.amount,
+  }))
+  .addMemo(Memo.text(requirements.nonce))   // nonce prevents replay
+  .setTimeout(30)
+  .build();
+
+paymentTx.sign(keypair);
+const xdr = paymentTx.toEnvelope().toXDR("base64");
+
+// Retry with payment
+fetch(url, { headers: { "X-Payment-Payload": xdr } });
+```
+
+---
+
+## MULTI-PARTY PAYMENTS (MPP)
+
+MPP (Multi-Party Payments) is a Stellar protocol feature allowing a single payment to be split across multiple recipients atomically.
+
+### Basic MPP Pattern
+```typescript
+// One transaction, multiple payment ops = atomic MPP
+const tx = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: Networks.TESTNET })
+  .addOperation(Operation.payment({ destination: recipientA, asset: Asset.native(), amount: "5" }))
+  .addOperation(Operation.payment({ destination: recipientB, asset: Asset.native(), amount: "3" }))
+  .addOperation(Operation.payment({ destination: feeCollector, asset: Asset.native(), amount: "0.5" }))
+  .setTimeout(30)
+  .build();
+```
+
+### MPP via Path Payment (Cross-Asset Split)
+```typescript
+Operation.pathPaymentStrictSend({
+  sendAsset: Asset.native(),
+  sendAmount: "10",
+  destination: recipient,
+  destAsset: new Asset("USDC", "GA5Z..."),
+  destMin: "9.5",             // slippage tolerance
+  path: [],                   // DEX auto-routing if empty
+})
+```
+
+---
+
+## FREIGHTER WALLET INTEGRATION
+
+Freighter is the official Stellar browser extension wallet.
+
+### Installation
+```bash
+npm install @stellar/freighter-api
+```
+
+### Connect & Get Public Key
+```typescript
+import {
+  isConnected,
+  getPublicKey,
+  signTransaction,
+  requestAccess,
+  getNetwork,
+} from "@stellar/freighter-api";
+
+// Check if installed
+const connected = await isConnected();
+if (!connected) {
+  window.open("https://freighter.app", "_blank");
+  return;
+}
+
+// Request access (shows popup)
+await requestAccess();
+
+// Get user public key
+const publicKey = await getPublicKey();
+
+// Get current network
+const network = await getNetwork(); // "TESTNET" | "PUBLIC" | "FUTURENET"
+```
+
+### Signing a Transaction
+```typescript
+import { signTransaction } from "@stellar/freighter-api";
+
+// Build transaction as normal, but DO NOT sign with keypair
+const xdr = transaction.toEnvelope().toXDR("base64");
+
+const signedXdr = await signTransaction(xdr, {
+  networkPassphrase: Networks.TESTNET,
+});
+
+// Reconstruct and submit
+import { TransactionBuilder } from "@stellar/stellar-sdk";
+const signedTx = TransactionBuilder.fromXDR(signedXdr, Networks.TESTNET);
+await server.submitTransaction(signedTx);
+```
+
+### React Hook Pattern
+```typescript
+import { useState, useEffect } from "react";
+import { isConnected, getPublicKey, requestAccess } from "@stellar/freighter-api";
+
+export function useFreighter() {
+  const [publicKey, setPublicKey] = useState<string | null>(null);
+  const [installed, setInstalled] = useState(false);
+
+  useEffect(() => {
+    isConnected().then(setInstalled);
+  }, []);
+
+  const connect = async () => {
+    await requestAccess();
+    const pk = await getPublicKey();
+    setPublicKey(pk);
+  };
+
+  return { publicKey, installed, connect };
+}
+```
+
+---
+
+## TESTNET SETUP
+
+### Friendbot (Fund a Testnet Account)
+```typescript
+// Via SDK
+await server.friendbot(keypair.publicKey()).call();
+
+// Via fetch
+await fetch(`https://friendbot.stellar.org?addr=${keypair.publicKey()}`);
+
+// Via CLI
+stellar keys generate alice --network testnet --fund
+```
+
+### CLI Quick Setup
+```bash
+# Install CLI
+npm install -g @stellar/cli   # or: brew install stellar-cli
+
+# Configure networks
+stellar network add testnet \
+  --rpc-url https://soroban-testnet.stellar.org \
+  --network-passphrase "Test SDF Network ; September 2015"
+
+stellar network add mainnet \
+  --rpc-url https://soroban-mainnet.stellar.org \
+  --network-passphrase "Public Global Stellar Network ; September 2015"
+
+# Generate and fund account
+stellar keys generate alice
+stellar keys fund alice --network testnet
+```
+
+---
+
+## SEP IMPLEMENTATIONS
+
+### SEP-1 (stellar.toml)
+```toml
+# /.well-known/stellar.toml
+VERSION="2.0.0"
+NETWORK_PASSPHRASE="Public Global Stellar Network ; September 2015"
+HORIZON_URL="https://horizon.stellar.org"
+ACCOUNTS=["GXXX..."]
+SIGNING_KEY="GXXX..."
+
+[[CURRENCIES]]
+code="MYTOKEN"
+issuer="GXXX..."
+display_decimals=2
+
+[DOCUMENTATION]
+ORG_NAME="My Org"
+ORG_URL="https://example.com"
+```
+
+### SEP-10 (Web Authentication)
+```typescript
+import StellarSdk from "@stellar/stellar-sdk";
+
+// Server generates challenge
+const challenge = StellarSdk.Utils.buildChallengeTx(
+  serverKeypair,
+  clientPublicKey,
+  "your-service.com",
+  300,   // timeout seconds
+  Networks.TESTNET
+);
+
+// Client signs challenge (via Freighter or keypair)
+const signedChallenge = await signTransaction(challenge, { networkPassphrase: Networks.TESTNET });
+
+// Server verifies
+const { clientAccountID } = StellarSdk.Utils.readChallengeTx(
+  signedChallenge,
+  serverKeypair.publicKey(),
+  Networks.TESTNET,
+  "your-service.com",
+  "your-service.com"
+);
+StellarSdk.Utils.verifyChallengeTxSigners(signedChallenge, serverKeypair.publicKey(), Networks.TESTNET, "your-service.com", "your-service.com", [clientAccountID]);
+```
+
+### SEP-24 (Hosted Deposit/Withdrawal)
+```typescript
+// After SEP-10 auth, use stellar-sdk's stellarTomlForDomain + interactiveDeposit
+const toml = await StellarSdk.StellarToml.Resolver.resolve("anchor.example.com");
+const transferServer = toml.TRANSFER_SERVER_SEP0024;
+
+const depositRes = await fetch(`${transferServer}/transactions/deposit/interactive`, {
+  method: "POST",
+  headers: { Authorization: `Bearer ${sep10Jwt}` },
+  body: JSON.stringify({ asset_code: "USDC", account: userPublicKey }),
+});
+const { url } = await depositRes.json();
+window.open(url);  // open anchor's interactive iframe
+```
+
+---
+
+## COMMON ERRORS & FIXES
+
+| Error | Cause | Fix |
+|-------|-------|-----|
+| `tx_bad_seq` | Account sequence mismatch | Re-fetch account before building tx |
+| `op_no_trust` | Receiver has no trustline | Add `Operation.changeTrust` first |
+| `op_low_reserve` | Account below minimum balance | Send ≥1 XLM to account first |
+| `op_underfunded` | Insufficient balance | Check `account.balances` |
+| `tx_too_late` / `tx_too_early` | `setTimeout` too small | Use `setTimeout(30)` minimum |
+| `HostError: Error(Contract, #N)` | Soroban contract panic | Check contract error codes in Rust |
+| `simulation error` | Wrong ScVal type | Use `nativeToScVal` with explicit `type` |
+| `acc_not_found` (Soroban RPC) | Account not funded | Run Friendbot first |
+| Entry not found (persistent) | TTL expired | Call `extend_ttl` in contract |
+
+---
+
+## SOROBAN CONTRACT PATTERNS
+
+### Token Interface (SEP-41 / CAP-46)
+```rust
+// Standard token functions your contracts can call
+token_client.transfer(&from, &to, &amount);
+token_client.balance(&address);
+token_client.approve(&from, &spender, &amount, &expiration_ledger);
+```
+
+### Events
+```rust
+env.events().publish((symbol_short!("transfer"),), (from.clone(), to.clone(), amount));
+```
+
+### Authorization
+```rust
+// Require caller auth
+from.require_auth();
+
+// Require auth for a specific sub-invocation
+from.require_auth_for_args(
+    (contract_id.clone(), symbol_short!("transfer"), from.clone(), to.clone(), amount).into_val(&env)
+);
+```
+
+### Upgradeability
+```rust
+env.deployer().update_current_contract_wasm(new_wasm_hash);
+```
+
+---
+
+## COMMUNITY ECOSYSTEM MODULES
+
+> These modules are contributed by Wave maintainers. Each maps to a separate file in `modules/`.
+
+- `modules/soroban-state-manager.md` — Ledger entry TTL management (soroban-state-manager)
+- `modules/stellar-bridge.md` — Cross-chain bridge patterns (StellarBridge / @stellar-bridge/sdk)
+- `modules/sep-implementations.md` — Extended SEP-10/24/31 examples
+
+To add your library: open a PR adding `modules/your-library.md` following the template in `CONTRIBUTING.md`.
+
+---
+
+## NETWORK PASSPHRASES
+
+```typescript
+Networks.PUBLIC   = "Public Global Stellar Network ; September 2015"
+Networks.TESTNET  = "Test SDF Network ; September 2015"
+Networks.FUTURENET = "Test SDF Future Network ; October 2022"
+```
+
+---
+
+*Generated by stellar-dev-skill v1.0.0 — community-maintained, not affiliated with SDF.*
+*Full file: https://raw.githubusercontent.com/stellar-dev-community/stellar-dev-skill/main/llms-full.txt*

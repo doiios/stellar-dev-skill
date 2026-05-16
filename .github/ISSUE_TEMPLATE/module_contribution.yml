@@ -1,0 +1,49 @@
+name: Contribute a Community Module
+description: Add your Stellar library or SDK to the skill
+title: "[module] Add: your-library-name"
+labels: ["module-contribution", "good first issue"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        We welcome contributions from any Stellar ecosystem library maintainer. Fill in the details below and we'll guide you through the PR process.
+
+  - type: input
+    id: library-name
+    attributes:
+      label: Library / npm package name
+      placeholder: soroban-state-manager
+    validations:
+      required: true
+
+  - type: input
+    id: repo
+    attributes:
+      label: GitHub repository
+      placeholder: https://github.com/org/repo
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-it-does
+    attributes:
+      label: What does your library do?
+      description: One or two sentences max
+    validations:
+      required: true
+
+  - type: textarea
+    id: key-apis
+    attributes:
+      label: Key APIs / patterns to document
+      description: List the 2-5 most important usage patterns developers need to know
+
+  - type: checkboxes
+    id: maintainer
+    attributes:
+      label: Confirmation
+      options:
+        - label: I am the maintainer of this library (or have permission to document it)
+          required: true
+        - label: I will keep this module up to date when my library changes
+          required: true
